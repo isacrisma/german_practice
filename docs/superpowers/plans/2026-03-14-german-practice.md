@@ -53,7 +53,7 @@ python-dotenv>=1.0.0
 pytest>=8.0.0
 ```
 
-- [ ] **Step 2: Create .env.example**
+- [ ] **Step 3: Create .env.example**
 
 ```
 ANTHROPIC_API_KEY=your_key_here
@@ -768,6 +768,7 @@ git commit -m "feat: llm.get_correction with structured JSON response"
 
 ```python
 import html as html_mod
+import json
 import streamlit as st
 import db
 import llm
@@ -887,8 +888,10 @@ with tab1:
                     st.session_state["correction"] = llm.get_correction(
                         st.session_state["prompt"], user_text
                     )
-                except Exception:
+                except json.JSONDecodeError:
                     st.error("Could not parse correction. Please try again.")
+                except Exception:
+                    st.error("API error. Check your connection and try again.")
 ```
 
 - [ ] **Step 2: Run the app and verify**
@@ -1295,8 +1298,8 @@ Add after the closing of the `if current_id is None: ... else: ...` block (still
                 )
                 st.session_state["add_feedback"] = "added" if inserted else "duplicate"
 
-    # Display-then-clear feedback
-    feedback = st.session_state.get("add_feedback")
+    # Display-then-clear feedback (subscript safe: add_feedback is always present post-init)
+    feedback = st.session_state["add_feedback"]
     if feedback == "added":
         st.success("Added!")
     elif feedback == "duplicate":
