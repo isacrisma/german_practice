@@ -86,7 +86,7 @@ Formula for `due_date`:
 | Easy | interval × ease | ease + 0.1 | today + round(new_interval) days |
 
 - On every rating, **both `interval` and `ease` are written back to the DB**, including on "Again" (interval reset to 1.0)
-- New cards: `interval = 1.0`, `ease = 2.5`, `due_date = today`
+- New cards: `interval = 1.0`, `ease = 2.5`, `due_date = date.today().isoformat()`
 - Maximum interval: 365 days (cap applied before rounding)
 - `reviews` increments by 1 on every rating
 
@@ -105,8 +105,9 @@ Formula for `due_date`:
 ### Prompt generation
 
 - On first render of Tab 1, call Claude to generate a prompt and store in `st.session_state["prompt"]`
+- If the API call fails (any exception): show `st.error("Could not generate a prompt. Check your API key and connection.")` and a **Retry** button that clears `st.session_state["prompt"]` to trigger a new attempt on next rerun
 - Subsequent reruns reuse the cached prompt
-- **New prompt** button clears `prompt`, `correction`, and `added_ids` from session state
+- **New prompt** button clears `prompt`, `correction`, and `added_ids` from session state, and calls `st.query_params.clear()`
 
 ### Input validation
 
@@ -129,7 +130,8 @@ Return only the prompt text, no extra commentary.
 1. Display the cached prompt (generate via Claude if absent)
 2. User writes response in a `st.text_area`
 3. User clicks **Submit** → validate input → call `llm.get_correction(prompt, user_text)`
-4. Store parsed result in `st.session_state["correction"]`
+4. On Submit, clear `correction` and `added_ids` from session state before storing the new result (ensures suggestion indices are always fresh for the current response)
+5. Store parsed result in `st.session_state["correction"]`
 5. Render corrected text as interactive inline HTML
 6. Render suggested vocabulary list below
 
@@ -181,10 +183,12 @@ Return only valid JSON. No markdown, no extra text.
 ### `added_ids` tracking
 
 `st.session_state["added_ids"]` is a set of `(type, index)` tuples:
-- For corrections: `("correction", correction["id"])` — id is the 1-based integer from the Claude schema
+- For corrections: `("correction", int(correction["id"]))` — after `json.loads`, JSON integers are already Python `int`; cast explicitly with `int()` for safety
 - For suggestions: `("suggestion", i)` — `i` is the 0-based list index from `suggested_vocabulary`
 
-Suggested vocabulary items have no `id` field in the Claude schema; use list index for deduplication.
+The matching check in `app.py` uses: `("correction", int(active_id)) in st.session_state["added_ids"]` — consistent with the `int()` cast applied to `raw_id` from query params.
+
+Suggested vocabulary items have no `id` field in the Claude schema; list index is used for deduplication. Since `added_ids` is cleared on every Submit, stale indices from a previous correction result are never present.
 
 ### Rendering corrections
 
@@ -194,11 +198,16 @@ If `corrections` is an empty array (user's text had no errors), skip the inline 
 
 **Note:** This bridge relies on the iframe and parent page sharing the same origin. This is always true for local Streamlit deployments (both on `localhost`). It will break if the app is served via a cross-origin proxy.
 
-The corrected text is rendered inside `st.components.v1.html(html_string, height=300, scrolling=True)`.
+The corrected text is rendered inside `st.components.v1.html(html_string, height=300, scrolling=True)`. The `height=300` is a fixed intentional choice — content that overflows scrolls within the component. No dynamic height calculation is needed.
 
-Corrected spans:
+The HTML string is built by splitting `corrected_text` at each `corrected` substring and wrapping matches in correction spans. Non-corrected text between spans is rendered as plain escaped text nodes (no wrapper element). Full structure:
+
 ```html
-<span class="correction" data-id="1" onclick="selectCorrection(1)">corrected word</span>
+<div>
+  plain text ...
+  <span class="correction" data-id="1" onclick="selectCorrection(1)">corrected word</span>
+  ... more plain text ...
+</div>
 ```
 
 JS click handler:
@@ -218,7 +227,7 @@ active_id = int(raw_id) if raw_id is not None else None
 
 `int()` cast is required — `st.query_params` returns strings.
 
-If `active_id` matches a correction in `st.session_state["correction"]`, render the detail panel below the HTML component (explanation, example, Add to deck button).
+If `active_id` matches a correction in `st.session_state["correction"]`, render the detail panel below the HTML component (explanation, example, Add to deck button). If the user clicks the same span twice, `correction_id` does not change in the URL, so no Streamlit rerun is triggered and the panel remains visible. Clicking a different span overwrites `correction_id` and triggers a new rerun with the new active panel. There is no toggle-off behavior — the panel only closes when "New prompt" is clicked or Tab 2 is selected.
 
 If `active_id` is set but no matching correction exists in session state (e.g., after "New prompt" cleared the session), silently ignore it — do not render the detail panel.
 
@@ -229,9 +238,8 @@ If `active_id` is set but no matching correction exists in session state (e.g., 
 
 ### "Add to deck" button behavior
 
-- Calls `db.add_word(...)` with `INSERT OR IGNORE`
+- Calls `db.add_word(...)` with `INSERT OR IGNORE`; return value is ignored in Tab 1 (silent success regardless of duplicate)
 - Button label changes to **Added ✓** for that item (tracked via `st.session_state["added_ids"]`)
-- `added_ids` is a set of `(type, id)` tuples where type is `"correction"` or `"suggestion"` and id is the item's id/index
 - No error shown for duplicates — silent success
 
 ---
@@ -248,7 +256,7 @@ If `active_id` is set but no matching correction exists in session state (e.g., 
 | `revealed` | bool | Whether current card is in revealed state |
 | `add_feedback` | str or None | `"added"`, `"duplicate"`, or `None`; shown after manual add, cleared on next form submit |
 
-All five keys are treated as an **atomic group**: if any one is missing from session state (e.g., after a hot-reload), all five are reinitialized together from scratch.
+All five keys are treated as an **atomic group**: membership is checked with `key in st.session_state` (not by value). `add_feedback` is initialized to `None` (which counts as present). If any one key is absent, all five are reinitialized together from scratch — including setting `add_feedback = None`.
 
 ### Session lifecycle
 
@@ -283,7 +291,8 @@ Form at the bottom of Tab 2:
 - `word` — required
 - `translation` — required
 - `example` — optional (stored as empty string if blank)
-- On submit: call `db.add_word(...)` which returns `True` if a row was inserted, `False` if duplicate (`cursor.rowcount == 1` check); set `st.session_state["add_feedback"]` to `"added"` or `"duplicate"` accordingly
+- `source` is always `"manual"` for entries added via this form
+- On submit: call `db.add_word(..., source="manual")` which returns `True` if a row was inserted, `False` if duplicate (`cursor.rowcount == 1` check); set `st.session_state["add_feedback"]` to `"added"` or `"duplicate"` accordingly
 - `add_feedback` is displayed immediately after the form using the display-then-clear pattern: read the value, render it, then set `st.session_state["add_feedback"] = None` in the same rerun so it does not persist to the next render
 
 ---
