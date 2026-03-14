@@ -16,7 +16,7 @@ A personal local web app to improve German at C1 level. Addresses the gap in exi
 |---|---|---|
 | UI | Streamlit | Minimal files, runs in browser, supports custom CSS/HTML/JS |
 | Database | SQLite | Zero-config, local, sufficient for personal use |
-| AI | Claude API | Best-quality corrections and prompt generation |
+| AI | Claude API (`claude-sonnet-4-6`) | Best-quality corrections and prompt generation |
 | Styling | Custom CSS via `st.markdown` + inline HTML/JS | Clean look without rough Streamlit defaults |
 
 ---
@@ -27,15 +27,25 @@ A personal local web app to improve German at C1 level. Addresses the gap in exi
 german-practice/
 ├── app.py            # Main Streamlit app — navigation and layout
 ├── llm.py            # All Claude API calls (prompt generation + correction)
-├── db.py             # All SQLite reads and writes
+├── db.py             # All SQLite reads and writes (creates data/ dir on first run)
 ├── data/
-│   └── german.db     # Auto-created on first run
+│   └── german.db     # Auto-created on first run; data/ created by db.py if missing
 ├── .env              # ANTHROPIC_API_KEY (never committed)
 ├── .gitignore        # Excludes .env and data/
-└── requirements.txt  # streamlit, anthropic, python-dotenv
+└── requirements.txt  # See Dependencies section
 ```
 
 Each file has one clear responsibility. The total file count is intentionally small so the codebase remains fully legible.
+
+---
+
+## Dependencies
+
+```
+streamlit>=1.32.0
+anthropic>=0.25.0
+python-dotenv>=1.0.0
+```
 
 ---
 
@@ -46,15 +56,19 @@ Single SQLite table: `vocabulary`
 | Field | Type | Purpose |
 |---|---|---|
 | `id` | INTEGER PK | Row identifier |
-| `word` | TEXT | German word or expression |
+| `word` | TEXT UNIQUE | German word or expression — UNIQUE, duplicates silently ignored |
 | `translation` | TEXT | English meaning |
-| `example` | TEXT | Sentence it appeared in (from correction or manual entry) |
-| `source` | TEXT | `"correction"` or `"manual"` |
-| `added_date` | DATE | When added |
-| `interval` | INTEGER | Days until next review (SRS) |
-| `ease` | REAL | Ease factor for SM-2 algorithm (default 2.5) |
-| `due_date` | DATE | Next scheduled review date |
-| `reviews` | INTEGER | Total number of times reviewed |
+| `example` | TEXT | Sentence it appeared in; empty string if not provided |
+| `source` | TEXT | `"correction"`, `"suggestion"`, or `"manual"` |
+| `added_date` | TEXT | ISO date string `"YYYY-MM-DD"` via `date.today().isoformat()` |
+| `interval` | REAL | Days until next review (stored as float for SRS calculations) |
+| `ease` | REAL | Ease factor, floor 1.3 (default 2.5) |
+| `due_date` | TEXT | ISO date string `"YYYY-MM-DD"`; compared as string (ISO format sorts correctly) |
+| `reviews` | INTEGER | Total times rated (increments on Again/Hard/Easy, not on Reveal) |
+
+`word` has a UNIQUE constraint. Attempting to insert a duplicate is handled with `INSERT OR IGNORE`.
+
+All date fields are stored as ISO strings. Comparisons use string comparison, which is correct for ISO-8601 format.
 
 ---
 
@@ -62,87 +76,265 @@ Single SQLite table: `vocabulary`
 
 After each review the user rates: **Again / Hard / Easy**
 
-| Rating | Effect |
-|---|---|
-| Again | Reset interval to 1 day, lower ease slightly |
-| Hard | Interval × 1.2, lower ease slightly |
-| Easy | Interval × ease factor, raise ease slightly |
+Formula for `due_date`:
+> `new_due_date = (date.today() + timedelta(days=round(new_interval))).isoformat()`
 
-New cards start with `interval = 1`, `ease = 2.5`, `due_date = today`.
+| Rating | New interval (written to DB) | Ease adjustment | Due date offset |
+|---|---|---|---|
+| Again | 1.0 | ease - 0.2 (floor 1.3) | today + 1 day |
+| Hard | interval × 1.2 | ease - 0.15 (floor 1.3) | today + round(new_interval) days |
+| Easy | interval × ease | ease + 0.1 | today + round(new_interval) days |
+
+- On every rating, **both `interval` and `ease` are written back to the DB**, including on "Again" (interval reset to 1.0)
+- New cards: `interval = 1.0`, `ease = 2.5`, `due_date = today`
+- Maximum interval: 365 days (cap applied before rounding)
+- `reviews` increments by 1 on every rating
 
 ---
 
 ## Tab 1 — Write
 
-1. On load, call Claude to generate a **random C1-level writing prompt** (1-2 sentences, varied topics: opinion, culture, current events, everyday life)
-2. User writes their response in a text area
-3. User clicks **Submit**
-4. Claude returns structured JSON:
-   ```json
-   {
-     "corrected_text": "...",
-     "corrections": [
-       {
-         "original": "...",
-         "corrected": "...",
-         "explanation": "...",
-         "example": "..."
-       }
-     ],
-     "suggested_vocabulary": [
-       {
-         "word": "...",
-         "translation": "...",
-         "example": "..."
-       }
-     ]
-   }
-   ```
-5. The corrected text is rendered as **inline HTML** with corrections highlighted/underlined
-6. Clicking a highlighted span opens a detail panel below the text showing:
-   - The correction explanation
-   - A natural usage example
-   - An **Add to deck** button (saves word/expression to `vocabulary` table with `source = "correction"`)
-7. Suggested vocabulary also appears as a list with individual **Add to deck** buttons
+### Session state keys (Tab 1)
+
+| Key | Type | Purpose |
+|---|---|---|
+| `prompt` | str | Cached writing prompt; cleared by "New prompt" button |
+| `correction` | dict | Parsed JSON result from Claude after Submit |
+| `added_ids` | set | Correction/suggestion IDs added to deck this prompt; cleared with "New prompt" |
+
+### Prompt generation
+
+- On first render of Tab 1, call Claude to generate a prompt and store in `st.session_state["prompt"]`
+- Subsequent reruns reuse the cached prompt
+- **New prompt** button clears `prompt`, `correction`, and `added_ids` from session state
+
+### Input validation
+
+Before calling the correction API:
+- If `text_area` is empty: show `st.warning("Please write something first.")`, do not call API
+- If Claude returns a response that cannot be parsed as JSON: show `st.error("Could not parse correction. Please try again.")`, do not update `st.session_state["correction"]`
+
+### Claude prompt for generation (`llm.py`, model: `claude-sonnet-4-6`)
+
+```
+Generate a single writing prompt in English for a C1-level German learner.
+The prompt should ask the user to write 3–5 sentences in German on a varied topic
+(examples: an opinion on a current event, a short personal reflection, a reaction
+to a cultural phenomenon, an everyday situation requiring nuanced expression).
+Return only the prompt text, no extra commentary.
+```
+
+### Flow
+
+1. Display the cached prompt (generate via Claude if absent)
+2. User writes response in a `st.text_area`
+3. User clicks **Submit** → validate input → call `llm.get_correction(prompt, user_text)`
+4. Store parsed result in `st.session_state["correction"]`
+5. Render corrected text as interactive inline HTML
+6. Render suggested vocabulary list below
+
+### Claude correction prompt (`llm.py`, model: `claude-sonnet-4-6`)
+
+```
+You are a German language expert. The user was asked to write in German in response
+to this prompt: "{prompt}"
+
+Their response was: "{user_text}"
+
+Return a JSON object with this exact structure:
+{
+  "corrected_text": "the fully corrected version of their text",
+  "corrections": [
+    {
+      "id": 1,
+      "original": "the exact substring from user_text that was wrong",
+      "corrected": "the corrected version",
+      "explanation": "brief explanation of the error (grammar, style, register, etc.)",
+      "example": "a natural example sentence using the corrected form",
+      "word": "the key word or expression being corrected",
+      "translation": "English meaning of that word/expression"
+    }
+  ],
+  "suggested_vocabulary": [
+    {
+      "word": "a C1-level word or expression the user could have used",
+      "translation": "English meaning",
+      "example": "a natural German sentence using it"
+    }
+  ]
+}
+Return only valid JSON. No markdown, no extra text.
+```
+
+### Vocabulary save mappings
+
+**From a correction item** (`source = "correction"`):
+- `vocabulary.word` ← `correction.word`
+- `vocabulary.translation` ← `correction.translation`
+- `vocabulary.example` ← `correction.example`
+
+**From a suggested vocabulary item** (`source = "suggestion"`):
+- `vocabulary.word` ← `suggestion.word`
+- `vocabulary.translation` ← `suggestion.translation`
+- `vocabulary.example` ← `suggestion.example`
+
+### `added_ids` tracking
+
+`st.session_state["added_ids"]` is a set of `(type, index)` tuples:
+- For corrections: `("correction", correction["id"])` — id is the 1-based integer from the Claude schema
+- For suggestions: `("suggestion", i)` — `i` is the 0-based list index from `suggested_vocabulary`
+
+Suggested vocabulary items have no `id` field in the Claude schema; use list index for deduplication.
+
+### Rendering corrections
+
+If `corrections` is an empty array (user's text had no errors), skip the inline HTML block and show a brief message: "Keine Korrekturen notwendig!" instead. Still render `suggested_vocabulary` if present.
+
+### Inline correction interaction (JS-to-Streamlit bridge)
+
+**Note:** This bridge relies on the iframe and parent page sharing the same origin. This is always true for local Streamlit deployments (both on `localhost`). It will break if the app is served via a cross-origin proxy.
+
+The corrected text is rendered inside `st.components.v1.html(html_string, height=300, scrolling=True)`.
+
+Corrected spans:
+```html
+<span class="correction" data-id="1" onclick="selectCorrection(1)">corrected word</span>
+```
+
+JS click handler:
+```javascript
+function selectCorrection(id) {
+  const url = new URL(window.parent.location.href);
+  url.searchParams.set("correction_id", id);
+  window.parent.location.href = url.toString();
+}
+```
+
+This triggers a full Streamlit rerun. In `app.py`:
+```python
+raw_id = st.query_params.get("correction_id")
+active_id = int(raw_id) if raw_id is not None else None
+```
+
+`int()` cast is required — `st.query_params` returns strings.
+
+If `active_id` matches a correction in `st.session_state["correction"]`, render the detail panel below the HTML component (explanation, example, Add to deck button).
+
+If `active_id` is set but no matching correction exists in session state (e.g., after "New prompt" cleared the session), silently ignore it — do not render the detail panel.
+
+**Clearing the query param:**
+- When **New prompt** is clicked: call `st.query_params.clear()` before clearing session state keys
+- When the user switches to Tab 2: call `st.query_params.clear()` at the top of Tab 2's render block
+- If `correction_id` is present in query params but no matching correction exists in session state: silently ignore, do not render the detail panel
+
+### "Add to deck" button behavior
+
+- Calls `db.add_word(...)` with `INSERT OR IGNORE`
+- Button label changes to **Added ✓** for that item (tracked via `st.session_state["added_ids"]`)
+- `added_ids` is a set of `(type, id)` tuples where type is `"correction"` or `"suggestion"` and id is the item's id/index
+- No error shown for duplicates — silent success
 
 ---
 
 ## Tab 2 — Practice
 
-1. On load, query `vocabulary` where `due_date <= today`, show count of words due
-2. One word at a time:
-   - Display: German word/expression + example sentence (context)
-   - User thinks, then clicks **Reveal**
-   - Translation appears
-   - User clicks: **Again** / **Hard** / **Easy**
-   - SRS fields updated in DB
-3. Progress indicator: "3 / 12 words reviewed"
-4. When all due words are done: small summary (words reviewed, % easy)
-5. Manual word addition: a simple form at the bottom of this tab (word, translation, example)
+### Session state keys (Tab 2)
+
+| Key | Type | Purpose |
+|---|---|---|
+| `due_ids` | list[int] | IDs of words due today, ordered by `due_date ASC, id ASC` |
+| `reviewed_ids` | set[int] | IDs rated this session |
+| `session_counts` | dict | `{"again": 0, "hard": 0, "easy": 0}` |
+| `revealed` | bool | Whether current card is in revealed state |
+| `add_feedback` | str or None | `"added"`, `"duplicate"`, or `None`; shown after manual add, cleared on next form submit |
+
+All five keys are treated as an **atomic group**: if any one is missing from session state (e.g., after a hot-reload), all five are reinitialized together from scratch.
+
+### Session lifecycle
+
+- On first render of Tab 2, if `due_ids` is not in session state (or atomic group is broken): query `vocabulary` where `due_date <= date.today().isoformat()` ordered by `due_date ASC, id ASC`; initialize all session state keys
+- On first load there is no Start session button — session begins automatically
+- **Start new session** button appears only on the summary screen; clears all five session state keys, triggering fresh initialization on next rerun
+
+### Flow
+
+1. Initialize session state (if needed, see above)
+2. Current word = first ID in `due_ids` not in `reviewed_ids`; all rated cards (Again, Hard, or Easy) are excluded from the current session — no special re-queue logic for any rating
+3. If no current word → show summary screen
+4. Display: German word + example sentence
+5. Progress: `f"{len(reviewed_ids)} / {len(due_ids)} words reviewed"`
+6. **Reveal** button → set `revealed = True`, rerun; translation appears (does not increment `reviews`)
+7. **Again / Hard / Easy** → update DB (interval, ease, due_date, reviews), add ID to `reviewed_ids`, increment `session_counts[rating]`, set `revealed = False`, rerun
+
+### Summary screen
+
+Replaces card UI entirely. Shows:
+- Total reviewed: N words
+- Again: X | Hard: Y | Easy: Z
+- **Start new session** button
+
+### Words added in Tab 1
+
+Written to DB immediately. Appear in Tab 2 due queue only if session state has not yet been initialized. If a session is in progress, they appear in the next session.
+
+### Manual word addition
+
+Form at the bottom of Tab 2:
+- `word` — required
+- `translation` — required
+- `example` — optional (stored as empty string if blank)
+- On submit: call `db.add_word(...)` which returns `True` if a row was inserted, `False` if duplicate (`cursor.rowcount == 1` check); set `st.session_state["add_feedback"]` to `"added"` or `"duplicate"` accordingly
+- `add_feedback` is displayed immediately after the form using the display-then-clear pattern: read the value, render it, then set `st.session_state["add_feedback"] = None` in the same rerun so it does not persist to the next render
+
+---
+
+## File path handling in `db.py`
+
+Use `Path(__file__).parent / "data"` as the base directory for the database, not a relative path from the working directory. This ensures the `data/` folder is always created next to `db.py` regardless of where `streamlit run` is invoked from.
+
+```python
+from pathlib import Path
+DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR.mkdir(exist_ok=True)
+DB_PATH = DATA_DIR / "german.db"
+```
 
 ---
 
 ## Styling
 
 - Custom CSS injected via `st.markdown(unsafe_allow_html=True)` at app startup
-- Corrections rendered via `st.components.v1.html` or `st.markdown` with injected JS
-- Goals: clean typography, readable layout, highlighted corrections visually distinct (e.g. soft yellow or underline), no rough Streamlit widget defaults
-- No external CSS frameworks — keep it self-contained
+- Highlighted correction spans: soft yellow background + pointer cursor
+- `st.components.v1.html` used for corrected text block: `height=300, scrolling=True`
+- No external CSS frameworks
+
+---
+
+## Startup / First Run
+
+`db.py` on import:
+1. Creates `data/` directory relative to its own file location (see above)
+2. Opens `german.db`
+3. Runs `CREATE TABLE IF NOT EXISTS vocabulary (...)` (idempotent)
+
+No manual setup required beyond `pip install -r requirements.txt` and setting `ANTHROPIC_API_KEY` in `.env`.
 
 ---
 
 ## What This App Is Not
 
-- Not a multi-user app — no auth, no accounts
+- Not multi-user — no auth, no accounts
 - Not a mobile app
-- Not a flashcard system for simple vocabulary — focused on C1-level expressions and naturalistic usage
-- Not a grammar explainer — explanations are brief and inline, not tutorial-style
+- Not a simple vocabulary flashcard system — focused on C1-level expressions
+- Not a grammar tutorial — explanations are brief and inline
+- Not designed for cross-origin deployment — JS bridge assumes same-origin (local only)
 
 ---
 
 ## Success Criteria
 
-- Writing session: prompt appears, text submitted, corrections shown inline and clickable within a single page interaction
-- Vocabulary session: all due words cycle through with SRS updates persisted to DB
-- Adding a word from a correction requires one click
-- The full codebase fits in 3 Python files + DB, legible in one sitting
+- Writing session: prompt cached in session state, corrections rendered inline with clickable highlights, detail panel updates via query param, `active_id` type-cast correctly, stale query param cleared on new prompt, one-click add with visual confirmation
+- Vocabulary session: due words loaded once per session ordered by due date, SRS updates (interval + ease) written back to DB on every rating, "Again" cards do not reappear in same session, summary shows rating breakdown
+- First run: `data/` and `german.db` created relative to `db.py` location automatically
+- Error states: empty submission and JSON parse failure handled gracefully
+- Full codebase: 3 Python files + DB
