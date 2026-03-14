@@ -87,8 +87,8 @@ Formula for `due_date`:
 
 - On every rating, **both `interval` and `ease` are written back to the DB**, including on "Again" (interval reset to 1.0)
 - New cards: `interval = 1.0`, `ease = 2.5`, `due_date = date.today().isoformat()`
-- Maximum interval: 365 days (cap applied before rounding)
-- `reviews` increments by 1 on every rating
+- Maximum interval: 365 days; cap applied after multiplication, before rounding (i.e., `new_interval = min(new_interval, 365)` then `round(new_interval)`)
+- `reviews` initial value for a new card: `0`; increments by 1 on every rating
 
 ---
 
@@ -134,6 +134,10 @@ Return only the prompt text, no extra commentary.
 5. Store parsed result in `st.session_state["correction"]`
 5. Render corrected text as interactive inline HTML
 6. Render suggested vocabulary list below
+
+### Correction ID contract
+
+Claude is instructed to return 1-based sequential integers for `corrections[].id` (1, 2, 3, …). The app does not validate or normalize these IDs — it trusts Claude's output. If Claude returns non-sequential or non-unique IDs, behavior is undefined but will only affect which detail panel is shown; it will not cause a crash.
 
 ### Claude correction prompt (`llm.py`, model: `claude-sonnet-4-6`)
 
@@ -200,7 +204,7 @@ If `corrections` is an empty array (user's text had no errors), skip the inline 
 
 The corrected text is rendered inside `st.components.v1.html(html_string, height=300, scrolling=True)`. The `height=300` is a fixed intentional choice — content that overflows scrolls within the component. No dynamic height calculation is needed.
 
-The HTML string is built by splitting `corrected_text` at each `corrected` substring and wrapping matches in correction spans. Non-corrected text between spans is rendered as plain escaped text nodes (no wrapper element). Full structure:
+The HTML string is built by iterating through `corrections` in order and replacing the **first remaining occurrence** of each `correction.corrected` substring in the unconsumed portion of `corrected_text`. Each match is wrapped in a correction span; the surrounding text is rendered as escaped plain text. If a `corrected` substring is not found in the remaining text (e.g., Claude returned an id mismatch), that correction is skipped silently. Non-corrected text between spans is rendered as plain escaped text nodes (no wrapper element). Full structure:
 
 ```html
 <div>
@@ -256,7 +260,7 @@ If `active_id` is set but no matching correction exists in session state (e.g., 
 | `revealed` | bool | Whether current card is in revealed state |
 | `add_feedback` | str or None | `"added"`, `"duplicate"`, or `None`; shown after manual add, cleared on next form submit |
 
-All five keys are treated as an **atomic group**: membership is checked with `key in st.session_state` (not by value). `add_feedback` is initialized to `None` (which counts as present). If any one key is absent, all five are reinitialized together from scratch — including setting `add_feedback = None`.
+All five keys are treated as an **atomic group**: membership is checked with `key in st.session_state` (not by value). `add_feedback` is initialized to `None` and always remains in session state after initialization — it is never deleted, only set to `None`. "Cleared" throughout this spec means `= None`, not `del`. If any one key is absent (e.g., first render, hot-reload), all five are reinitialized together from scratch.
 
 ### Session lifecycle
 
@@ -272,7 +276,7 @@ All five keys are treated as an **atomic group**: membership is checked with `ke
 4. Display: German word + example sentence
 5. Progress: `f"{len(reviewed_ids)} / {len(due_ids)} words reviewed"`
 6. **Reveal** button → set `revealed = True`, rerun; translation appears (does not increment `reviews`)
-7. **Again / Hard / Easy** → update DB (interval, ease, due_date, reviews), add ID to `reviewed_ids`, increment `session_counts[rating]`, set `revealed = False`, rerun
+7. **Again / Hard / Easy** → update DB (interval, ease, due_date, reviews); if the DB write fails, show `st.error("Could not save review. Try again.")` and do not advance the card; on success add ID to `reviewed_ids`, increment `session_counts[rating]`, set `revealed = False`, rerun
 
 ### Summary screen
 
@@ -283,7 +287,11 @@ Replaces card UI entirely. Shows:
 
 ### Words added in Tab 1
 
-Written to DB immediately. Appear in Tab 2 due queue only if session state has not yet been initialized. If a session is in progress, they appear in the next session.
+Written to DB immediately with `due_date = date.today().isoformat()`. Appear in Tab 2 due queue only if session state has not yet been initialized (including the case where Tab 2 has never been opened in the current Streamlit session — this is intentional). If a session is already in progress (`due_ids` is in session state), newly added words do not interrupt it and appear in the next session.
+
+### Suggested vocabulary rendering
+
+If `suggested_vocabulary` is an empty array, render nothing — no section header, no list. Only render the section if there is at least one item.
 
 ### Manual word addition
 
