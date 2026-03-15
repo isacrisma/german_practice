@@ -225,4 +225,70 @@ with tab1:
                         st.button("Added ✓", key=f"sug_done_{i}", disabled=True)
 
 with tab2:
-    st.write("Tab 2 coming soon.")
+    # NOTE: Do NOT call st.query_params.clear() here. All Streamlit tab blocks execute
+    # on every rerun regardless of which tab is visible. Clearing here would erase
+    # correction_id while the user is still in Tab 1, breaking the detail panel.
+    # Stale correction_ids are already handled gracefully: Tab 1 silently ignores
+    # correction_id if no matching correction exists in session state.
+    st.subheader("Vokabeln üben")
+
+    # ── Atomic session state init ─────────────────────────────────────────
+    # due_words_map stores {id: word_dict} so card display never needs a raw DB call.
+    # This adds a 6th key beyond the spec's 5 — it is part of the same atomic group.
+    TAB2_KEYS = ("due_ids", "due_words_map", "reviewed_ids", "session_counts", "revealed", "add_feedback")
+    if any(k not in st.session_state for k in TAB2_KEYS):
+        due_words = db.get_due_words()
+        st.session_state["due_ids"] = [w["id"] for w in due_words]
+        st.session_state["due_words_map"] = {w["id"]: w for w in due_words}
+        st.session_state["reviewed_ids"] = set()
+        st.session_state["session_counts"] = {"again": 0, "hard": 0, "easy": 0}
+        st.session_state["revealed"] = False
+        st.session_state["add_feedback"] = None
+
+    due_ids = st.session_state["due_ids"]
+    reviewed_ids = st.session_state["reviewed_ids"]
+
+    # ── Determine current card ────────────────────────────────────────────
+    current_id = next((wid for wid in due_ids if wid not in reviewed_ids), None)
+
+    # ── Summary screen ────────────────────────────────────────────────────
+    if current_id is None:
+        counts = st.session_state["session_counts"]
+        total = len(reviewed_ids)
+
+        if total == 0:
+            st.info("No words due for review today. Add some words in the Write tab!")
+        else:
+            st.success(f"Session complete! {total} word{'s' if total != 1 else ''} reviewed.")
+            st.markdown(
+                f"Again: **{counts['again']}** &nbsp;|&nbsp; "
+                f"Hard: **{counts['hard']}** &nbsp;|&nbsp; "
+                f"Easy: **{counts['easy']}**",
+                unsafe_allow_html=True,
+            )
+            if st.button("Start new session"):
+                for k in TAB2_KEYS:
+                    st.session_state.pop(k, None)
+                st.rerun()
+
+    else:
+        # ── Card display ──────────────────────────────────────────────────
+        # Word data comes from session state — no DB call needed here.
+        word_data = st.session_state["due_words_map"].get(current_id, {})
+
+        progress = len(reviewed_ids)
+        total_due = len(due_ids)
+        st.caption(f"{progress} / {total_due} words reviewed")
+        st.progress(progress / total_due if total_due > 0 else 0)
+
+        # st.markdown renders markdown — html_mod.escape() not needed for these trusted DB values.
+        st.markdown(f"### {word_data.get('word', '')}")
+        if word_data.get("example"):
+            st.markdown(f"*{word_data['example']}*")
+
+        if not st.session_state["revealed"]:
+            if st.button("Reveal", type="primary"):
+                st.session_state["revealed"] = True
+                st.rerun()
+        else:
+            st.markdown(f"**{word_data.get('translation', '')}**")
