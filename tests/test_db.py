@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import date, timedelta
 import pytest
 import db
 
@@ -54,3 +55,37 @@ def test_add_word_stores_correct_fields(tmp_path, monkeypatch):
     assert row["ease"] == 2.5
     assert row["reviews"] == 0
     conn.close()
+
+
+def test_get_due_words_returns_due_words(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
+    db.init_db()
+    db.add_word("Sehnsucht", "longing", "", "manual")
+    result = db.get_due_words()
+    assert len(result) == 1
+    assert result[0]["word"] == "Sehnsucht"
+
+
+def test_get_due_words_excludes_future_cards(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
+    db.init_db()
+    db.add_word("Sehnsucht", "longing", "", "manual")
+    # Manually push due_date into the future
+    conn = sqlite3.connect(str(tmp_path / "test.db"))
+    future = (date.today() + timedelta(days=5)).isoformat()
+    conn.execute("UPDATE vocabulary SET due_date = ?", (future,))
+    conn.commit()
+    conn.close()
+    result = db.get_due_words()
+    assert len(result) == 0
+
+
+def test_get_due_words_orders_by_due_date_then_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
+    db.init_db()
+    db.add_word("Alpha", "a", "", "manual")
+    db.add_word("Beta", "b", "", "manual")
+    # Both due today — should come back in id order
+    result = db.get_due_words()
+    assert result[0]["word"] == "Alpha"
+    assert result[1]["word"] == "Beta"

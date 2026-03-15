@@ -39,3 +39,16 @@ def add_word(word: str, translation: str, example: str, source: str) -> bool:
             (word, translation, example, source, today, today),
         )
         return cur.rowcount == 1
+
+
+def get_due_words() -> list[dict]:
+    """Return all vocabulary rows with due_date <= today, ordered by due_date ASC, id ASC."""
+    today = date.today().isoformat()
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT * FROM vocabulary WHERE due_date <= ? ORDER BY due_date ASC, id ASC",
+            (today,),
+        )
+        return [dict(row) for row in cur.fetchall()]
