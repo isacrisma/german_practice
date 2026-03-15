@@ -10,20 +10,18 @@ EASE_FLOOR = 1.3
 
 
 def init_db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS vocabulary (
-            id          INTEGER PRIMARY KEY,
-            word        TEXT UNIQUE NOT NULL,
-            translation TEXT NOT NULL,
-            example     TEXT NOT NULL DEFAULT '',
-            source      TEXT NOT NULL,
-            added_date  TEXT NOT NULL,
-            interval    REAL NOT NULL DEFAULT 1.0,
-            ease        REAL NOT NULL DEFAULT 2.5,
-            due_date    TEXT NOT NULL,
-            reviews     INTEGER NOT NULL DEFAULT 0
-        )
-    """)
-    conn.commit()
-    conn.close()
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS vocabulary (
+                id          INTEGER PRIMARY KEY,
+                word        TEXT UNIQUE NOT NULL,
+                translation TEXT NOT NULL,
+                example     TEXT NOT NULL DEFAULT '',
+                source      TEXT NOT NULL,
+                added_date  TEXT NOT NULL,
+                interval    REAL NOT NULL DEFAULT 1.0,
+                ease        REAL NOT NULL DEFAULT 2.5,
+                due_date    TEXT NOT NULL,
+                reviews     INTEGER NOT NULL DEFAULT 0
+            )
+        """)
