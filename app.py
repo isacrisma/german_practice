@@ -158,5 +158,71 @@ with tab1:
             html_str = build_correction_html(corrected_text, corrections)
             st.components.v1.html(html_str, height=300, scrolling=True)
 
+            # ── Detail panel ──────────────────────────────────────────────
+            raw_id = st.query_params.get("correction_id")
+            active_id = int(raw_id) if raw_id is not None else None
+
+            if active_id is not None:
+                corr_map = {int(c["id"]): c for c in corrections}
+                active_corr = corr_map.get(active_id)
+
+                if active_corr:
+                    if "added_ids" not in st.session_state:
+                        st.session_state["added_ids"] = set()
+
+                    # Build the whole panel as one HTML block so the CSS class wraps correctly.
+                    # html_mod.escape() is correct here because values go into raw HTML.
+                    panel_html = (
+                        f'<div class="detail-panel">'
+                        f'<p><strong>{html_mod.escape(active_corr["corrected"])}</strong>'
+                        f' — {html_mod.escape(active_corr["translation"])}</p>'
+                        f'<p><em>{html_mod.escape(active_corr["explanation"])}</em></p>'
+                        f'<p><strong>Example:</strong> {html_mod.escape(active_corr["example"])}</p>'
+                        f'</div>'
+                    )
+                    st.markdown(panel_html, unsafe_allow_html=True)
+
+                    key = ("correction", int(active_corr["id"]))
+                    already_added = key in st.session_state["added_ids"]
+
+                    if not already_added and st.button("Add to deck", key=f"add_corr_{active_id}"):
+                        db.add_word(
+                            active_corr["word"],
+                            active_corr["translation"],
+                            active_corr["example"],
+                            "correction",
+                        )
+                        st.session_state["added_ids"].add(key)
+                        st.rerun()
+
+                    if already_added:
+                        st.button("Added ✓", key=f"add_corr_{active_id}_done", disabled=True)
+
+        # ── Suggested vocabulary ──────────────────────────────────────────
+        suggestions = correction_data.get("suggested_vocabulary", [])
+        if suggestions:
+            st.divider()
+            st.markdown("**Suggested vocabulary**")
+            if "added_ids" not in st.session_state:
+                st.session_state["added_ids"] = set()
+
+            for i, sug in enumerate(suggestions):
+                col_text, col_btn = st.columns([5, 1])
+                with col_text:
+                    # st.markdown renders markdown, not raw HTML — no html_mod.escape() needed here.
+                    st.markdown(
+                        f"**{sug['word']}** — {sug['translation']}  \n"
+                        f"*{sug['example']}*"
+                    )
+                with col_btn:
+                    key = ("suggestion", i)
+                    already_added = key in st.session_state["added_ids"]
+                    if not already_added and st.button("Add", key=f"add_sug_{i}"):
+                        db.add_word(sug["word"], sug["translation"], sug["example"], "suggestion")
+                        st.session_state["added_ids"].add(key)
+                        st.rerun()
+                    if already_added:
+                        st.button("Added ✓", key=f"sug_done_{i}", disabled=True)
+
 with tab2:
     st.write("Tab 2 coming soon.")
