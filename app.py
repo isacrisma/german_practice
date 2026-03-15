@@ -42,6 +42,60 @@ st.markdown("""
 # ── DB init ───────────────────────────────────────────────────────────────────
 db.init_db()
 
+def build_correction_html(corrected_text: str, corrections: list) -> str:
+    """Build an HTML string with clickable correction spans."""
+    remaining = corrected_text
+    parts = []
+
+    for corr in corrections:
+        target = corr["corrected"]
+        idx = remaining.find(target)
+        if idx == -1:
+            continue  # Silently skip if not found
+        if idx > 0:
+            parts.append(html_mod.escape(remaining[:idx]))
+        cid = int(corr["id"])
+        parts.append(
+            f'<span class="correction" data-id="{cid}" onclick="selectCorrection({cid})">'
+            f'{html_mod.escape(target)}</span>'
+        )
+        remaining = remaining[idx + len(target):]
+
+    if remaining:
+        parts.append(html_mod.escape(remaining))
+
+    js = """
+<script>
+function selectCorrection(id) {
+  var url = new URL(window.parent.location.href);
+  url.searchParams.set("correction_id", String(id));
+  window.parent.location.href = url.toString();
+}
+</script>"""
+
+    css = """
+<style>
+body {
+  font-family: Georgia, serif;
+  font-size: 16px;
+  line-height: 1.9;
+  padding: 12px 16px;
+  margin: 0;
+  color: #212529;
+}
+.correction {
+  background: #fff3cd;
+  cursor: pointer;
+  border-radius: 3px;
+  padding: 1px 4px;
+  border-bottom: 2px solid #ffc107;
+}
+.correction:hover { background: #ffd966; }
+</style>"""
+
+    return css + js + "<div>" + "".join(parts) + "</div>"
+
+
 # ── Tabs ──────────────────────────────────────────────────────────────────────
 tab1, tab2 = st.tabs(["✍️ Write", "🃏 Practice"])
 
@@ -88,6 +142,21 @@ with tab1:
                     st.error("Could not parse correction. Please try again.")
                 except Exception:
                     st.error("API error. Check your connection and try again.")
+
+    # ── Correction output ──────────────────────────────────────────────────
+    if "correction" in st.session_state:
+        correction_data = st.session_state["correction"]
+        corrections = correction_data.get("corrections", [])
+        corrected_text = correction_data.get("corrected_text", "")
+
+        st.divider()
+        st.markdown("**Corrected version**")
+
+        if not corrections:
+            st.success("Keine Korrekturen notwendig! 🎉")
+        else:
+            html_str = build_correction_html(corrected_text, corrections)
+            st.components.v1.html(html_str, height=300, scrolling=True)
 
 with tab2:
     st.write("Tab 2 coming soon.")
