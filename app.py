@@ -160,7 +160,10 @@ with tab1:
 
             # ── Detail panel ──────────────────────────────────────────────
             raw_id = st.query_params.get("correction_id")
-            active_id = int(raw_id) if raw_id is not None else None
+            try:
+                active_id = int(raw_id) if raw_id is not None else None
+            except (ValueError, TypeError):
+                active_id = None
 
             if active_id is not None:
                 corr_map = {int(c["id"]): c for c in corrections}
