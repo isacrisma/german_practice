@@ -57,6 +57,17 @@ Return only valid JSON. No markdown, no extra text.\
 """
 
 
+def get_correction(prompt: str, user_text: str) -> dict:
+    """Get correction from Claude. Returns parsed dict. Raises json.JSONDecodeError on bad response."""
+    content = _CORRECTION_TEMPLATE.format(prompt=prompt, user_text=user_text)
+    msg = _get_client().messages.create(
+        model=MODEL,
+        max_tokens=2048,
+        messages=[{"role": "user", "content": content}],
+    )
+    return json.loads(msg.content[0].text.strip())
+
+
 def get_prompt() -> str:
     """Generate a C1-level German writing prompt. Raises on API failure."""
     msg = _get_client().messages.create(
