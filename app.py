@@ -292,3 +292,66 @@ with tab2:
                 st.rerun()
         else:
             st.markdown(f"**{word_data.get('translation', '')}**")
+
+            st.divider()
+            col_a, col_h, col_e = st.columns(3)
+            with col_a:
+                if st.button("🔴 Again", use_container_width=True):
+                    ok = db.update_review(current_id, "again")
+                    if not ok:
+                        st.error("Could not save review. Try again.")
+                    else:
+                        st.session_state["reviewed_ids"].add(current_id)
+                        st.session_state["session_counts"]["again"] += 1
+                        st.session_state["revealed"] = False
+                        st.rerun()
+            with col_h:
+                if st.button("🟡 Hard", use_container_width=True):
+                    ok = db.update_review(current_id, "hard")
+                    if not ok:
+                        st.error("Could not save review. Try again.")
+                    else:
+                        st.session_state["reviewed_ids"].add(current_id)
+                        st.session_state["session_counts"]["hard"] += 1
+                        st.session_state["revealed"] = False
+                        st.rerun()
+            with col_e:
+                if st.button("🟢 Easy", use_container_width=True):
+                    ok = db.update_review(current_id, "easy")
+                    if not ok:
+                        st.error("Could not save review. Try again.")
+                    else:
+                        st.session_state["reviewed_ids"].add(current_id)
+                        st.session_state["session_counts"]["easy"] += 1
+                        st.session_state["revealed"] = False
+                        st.rerun()
+
+    # ── Manual word addition ──────────────────────────────────────────────
+    st.divider()
+    st.markdown("**Add a word manually**")
+
+    with st.form("manual_add_form", clear_on_submit=True):
+        new_word = st.text_input("German word or expression *")
+        new_translation = st.text_input("English translation *")
+        new_example = st.text_input("Example sentence (optional)")
+        submitted = st.form_submit_button("Add to deck")
+
+        if submitted:
+            if not new_word.strip() or not new_translation.strip():
+                st.warning("Word and translation are required.")
+            else:
+                inserted = db.add_word(
+                    new_word.strip(),
+                    new_translation.strip(),
+                    new_example.strip(),
+                    "manual",
+                )
+                st.session_state["add_feedback"] = "added" if inserted else "duplicate"
+
+    # Display-then-clear feedback (subscript safe: add_feedback is always present post-init)
+    feedback = st.session_state["add_feedback"]
+    if feedback == "added":
+        st.success("Added!")
+    elif feedback == "duplicate":
+        st.info("Already in your deck.")
+    st.session_state["add_feedback"] = None
