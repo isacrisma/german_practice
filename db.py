@@ -25,3 +25,17 @@ def init_db():
                 reviews     INTEGER NOT NULL DEFAULT 0
             )
         """)
+
+
+def add_word(word: str, translation: str, example: str, source: str) -> bool:
+    """Insert a word. Returns True if inserted, False if duplicate."""
+    today = date.today().isoformat()
+    with sqlite3.connect(DB_PATH) as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """INSERT OR IGNORE INTO vocabulary
+               (word, translation, example, source, added_date, interval, ease, due_date, reviews)
+               VALUES (?, ?, ?, ?, ?, 1.0, 2.5, ?, 0)""",
+            (word, translation, example, source, today, today),
+        )
+        return cur.rowcount == 1
